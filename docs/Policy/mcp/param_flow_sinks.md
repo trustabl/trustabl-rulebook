@@ -33,6 +33,11 @@ rules:
     confidence: 0.55
     scope: tool
     fix_type: code
+  - id: MCP-224
+    severity: high
+    confidence: 0.4
+    scope: tool
+    fix_type: code
 references: [LLM02, LLM05, LLM06]
 ---
 
@@ -40,9 +45,9 @@ references: [LLM02, LLM05, LLM06]
 
 **Policy ID:** `mcp_param_flow_sinks`  
 **File:** `mcp/param_flow_sinks.yaml`  
-**Rules:** MCP-215, MCP-216, MCP-217, MCP-218, MCP-219, MCP-220  
-**Severities:** high, critical, high, high, high, critical  
-**Fix types:** code, code, code, code, code, code  
+**Rules:** MCP-215, MCP-216, MCP-217, MCP-218, MCP-219, MCP-220, MCP-224  
+**Severities:** high, critical, high, high, high, critical, high  
+**Fix types:** code, code, code, code, code, code, code  
 **References:** LLM02 (Sensitive Information Disclosure), LLM05 (Improper Output Handling), LLM06 (Excessive Agency)
 
 > **Verification status.** The arXiv abstract for 2610.22301 was read through the arXiv API, the
@@ -56,14 +61,25 @@ references: [LLM02, LLM05, LLM06]
 > does not follow; the fixture is the sole place the rules are seen to fire. Precision and
 > recall on real code are not measured. The advisories describe other products and library
 > releases, not tools written with the MCP SDK.
+>
+> MCP-224 was added in static batch 9. The GitHub issue `agno-agi/agno#8699` was read through the
+> GitHub API and the NVD record for CVE-2026-119050 through the NVD API, both on 2026-12-02.
+> **Not read:** the Agno source at the release the NVD record names, so the description of
+> `PandasTools` is the issue's account. **Not found, and therefore not assumed:** a true positive in
+> public code. The Agno toolkit is not an MCP tool, so the rule does not apply to it. A scan of five
+> cached MCP repositories (`modelcontextprotocol/servers` `c799c85`, `PrefectHQ/fastmcp` `ef1cc6f`,
+> `sooperset/mcp-atlassian` `29518e3`, `oraios/serena` `23c06ff`, `getsentry/sentry-mcp` `713b680`)
+> produced no MCP-224 finding; the `getattr` calls in them sit in helper functions that the check does
+> not follow, so the fixture is the sole place the rule is seen to fire. Precision and recall on real
+> code are not measured.
 
 ---
 
 ## What this policy covers
 
-An MCP tool receives its arguments from a model. This policy has six rules over one
-predicate, `tool_source_reaches_sink`, which reads the flows that the one-function taint pass
-records on the tool (`taint_flows` in the scan output). The sole source is a parameter of the
+An MCP tool receives its arguments from a model. This policy has seven rules. Six read one
+predicate, `tool_source_reaches_sink`, and MCP-224 reads `tool_param_reaches_reflect_call`. Both read
+the flows that the one-function taint pass records on the tool (`taint_flows` in the scan output). The sole source is a parameter of the
 tool function. A flow is a parameter value that reaches an argument of a sink call in the same
 function, through assignments, f-strings or template literals, concatenation, `format`, `join`
 and a fixed list of string and path wrappers.
@@ -82,6 +98,14 @@ and a fixed list of string and path wrappers.
   `executescript`, `exec_driver_sql` or `sqlalchemy.text`; a value passed in the bound
   parameters argument alone is not a flow, and a receiver whose name contains sandbox, interpreter,
   kernel, executor or runner is not read as a database.
+
+- **MCP-224** (Python): the sink is a call whose target a parameter picks: `getattr(obj, param)(...)`,
+  a name bound to `getattr(obj, param)` that is then called, `operator.methodcaller(param)`,
+  `globals()[param]()`, `vars(obj)[param]()`, and `importlib.import_module(param)` or
+  `__import__(param)`. It has its own predicate because `tool_source_reaches_sink` keeps its closed
+  sink set: a build below schema 54 rejects a sink value it does not know, while a build below 54 skips
+  a rule with an unknown predicate and reports META-005. A callable the parameter selected is not
+  tainted for any other sink.
 
 Each rule fires once per tool, at the sink line of the first matching flow, and the
 explanation names the parameter and its line. MCP-215 overlaps CSDK-004, which checks a
@@ -210,6 +234,38 @@ an `if` test is a sound allowlist. A public scan of 21 repositories found one hi
 receiver exclusion above was added for it and the repository then gave no hit. No true
 positive was seen outside the fixture.
 
+### MCP-224 — MCP tool parameter selects the attribute, method or module that is called (Severity: high, Confidence: 0.4, Fix type: code)
+
+**What we detect:** a Python `mcp_tool` whose parameter picks the callable of a call, or the module an
+import loads, inside the tool's own function. A name built by joining the parameter with other text, a
+`getattr` whose result is read and not called, a dict literal or module-level table indexed by the
+parameter, a call on an attribute of the selected object, a `Literal` or `Enum` annotation, a cast, and an
+`if` test on the parameter that raises or returns end or avoid the flow.
+
+**Why it is flaggable:** GitHub issue `agno-agi/agno#8699` reports that `PandasTools` takes the pandas
+function name and its keyword arguments from the tool call, in `getattr(pd, create_using_function)(**function_parameters)`,
+so a prompt-injected model can choose `read_pickle`; the NVD record for CVE-2026-119050 describes the
+same toolkit as an unsafe reflection through `getattr()` with model-controlled function names. The pack
+cites them for the class of a tool argument that selects the function that is called, and nothing more.
+
+**Real-world consequence:** the model can name any callable the object or module holds. For a module
+such as `pandas` that includes a reader that deserializes a pickle from a path or URL it also names, and
+for `import_module` it includes any importable module.
+
+**Severity:** the pack sets high and states no reasoning for it.
+
+**Fix type — code:** map a fixed set of operation names to functions and reject any other name, declare
+the parameter as a `Literal` or `Enum` of the allowed names, and do not pass model-chosen keyword
+arguments to a function that reads a path or URL.
+
+**Confidence 0.4:** The pack sets 0.4. The pack's explanation states these limits: just the tool's own
+function is read and Python source alone is read; a parameter passed to a helper that calls `getattr` is
+not found; a name built with a prefix, a `getattr` whose result is not called, a table indexed by the parameter and a call
+on an attribute of the selected object are not flagged; a `Literal` or `Enum` annotation, a cast and an
+`if` test end the flow, and the check does not judge whether the test is a sound allowlist; a tool that
+dispatches to a documented set of methods is flagged and may be a false positive; TypeScript handlers are
+not read. No true positive was seen outside the fixture.
+
 ### MCP-219 — TypeScript MCP tool parameter reaches a child process or file call without normalization (Severity: high, Confidence: 0.45, Fix type: code)
 
 **What we detect:** a TypeScript or JavaScript `mcp_tool` with a flow from a declared
@@ -262,7 +318,8 @@ boolean or enum parameter, a schema `.parse` call and an `if` test end the flow;
   and `lst.append(p)` does not taint `lst`.
 - Sanitizers beyond the fixed list. A custom `validate(p)` counts as an `if` test that
   raises or returns.
-- Dynamic code (`getattr`, names built at run time), decorators that rewrite arguments, and
+- Dynamic code other than the forms MCP-224 reads (`getattr` that is not called, names built at run
+  time, TypeScript `obj[param]()` and `import(param)`), decorators that rewrite arguments, and
   framework middleware that validates arguments.
 - Tools that discovery does not find, such as handlers registered through shapes the SDK
   discovery does not read.
@@ -298,3 +355,8 @@ boolean or enum parameter, a schema `.parse` call and an `if` test end the flow;
 - GitHub advisory GHSA-v867-6qx2-gwmg, "Tabularis before 0.28.0 contains an SQL injection
   vulnerability in its SQLite driver" (CVE-2026-118378). Retrieved 2026-11-27. Cited for the class
   of a tool parameter placed into SQL text, and nothing more; the code it describes is not Python.
+- GitHub issue `agno-agi/agno#8699`, "[Security] PandasTools: RCE via model-controlled pandas function
+  selection (read_pickle)" (opened 2026-07-02). Retrieved 2026-12-02. Cited for MCP-224, for the class of
+  a tool argument that selects the function that is called, and nothing more.
+- NVD record CVE-2026-119050 (Agno PandasTools unsafe reflection), published 2026-10-29. Retrieved
+  2026-12-02. Cited for the identifier and its one-sentence description, and nothing more.
