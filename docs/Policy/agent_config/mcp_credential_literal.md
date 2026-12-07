@@ -20,6 +20,20 @@ references: [LLM02, LLM06]
 **Fix types:** code  
 **References:** LLM02 (Sensitive Information Disclosure), LLM06 (Excessive Agency)
 
+> **YAML formats (checked 2026-12-07 in each project's own code and docs).** mcp-agent `f62d849`:
+> `MCPServerSettings` has `url` and `headers: Dict[str, str] | None` with the docstring "HTTP headers for SSE or
+> Streamable HTTP requests", under `MCPSettings.servers`, and its docs/configuration.mdx shows `mcp: servers:
+> <name>: transport: sse / url / headers: Authorization: "Bearer ${API_TOKEN}"`. fast-agent `9775e35`: docs
+> "MCP Servers are configured in the `fast-agent.yaml` file. Secrets can be kept in `fast-agent.secrets.yaml`
+> ... (**fast-agent** merges the contents of the two files)", with `url` or the shorthand `target` and
+> `headers`. Continue `5522c6f`: `packages/config-yaml/src/schemas/mcp/index.ts` gives an `sse` or
+> `streamable-http` server `url`, `apiKey` and `requestOptions` (`headers: z.record(z.string())`), and
+> docs/customize/deep-dives/mcp.mdx puts servers under `.continue/mcpServers/`. LibreChat `7b580c4`:
+> `librechat.example.yaml` documents `mcpServers: private-openid: type: streamable-http / url / headers:
+> Authorization: "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"`. docker cagent `b328254`: `Remote` has
+> `URL` and `Headers map[string]string`, `Toolset.Remote` belongs to `type: mcp`, and `examples/ha.yaml`
+> shows `toolsets: - type: mcp / remote: url / headers: Authorization: "Bearer ${env.HA_TOKEN}"`.
+>
 > **Verification status.** Read as raw text on 2026-12-07: RFC 8693 (OAuth 2.0 Token Exchange,
 > `rfc-editor.org/rfc/rfc8693.txt`, section 4.1 on the `act` claim) and Okta's blog post
 > "What is Agent Gateway?" (`okta.com/blog/product-innovation/okta-agent-gateway-runtime-security/`,
@@ -44,13 +58,30 @@ scope and reports one finding per site, and the pack loads for every scan.
 
 ### AGCFG-024 — Static credential is written into an MCP client config or a request header (Severity: high, Confidence: 0.75, Fix type: code)
 
-**What we detect:** a credential header with a literal value in one of two places.
+**What we detect:** a credential header with a literal value in one of three places.
 
 - A committed MCP client config (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`,
   `.gemini/settings.json`, `.amazonq/mcp.json`, `.codex/config.toml`) whose server entry has a
   remote `url` or `httpUrl` and a `headers` map (Codex: `http_headers`) holding `Authorization`,
   `X-API-Key`, `api-key`, `X-Auth-Token`, `X-Access-Token` or `X-API-Token`. Backed by
   `ProjectConfigFacts.HardcodedMCPCredential`.
+- The YAML MCP client configs of five frameworks, each read in the shape its own project documents,
+  with the same header names and the same literal test. The server entry is reduced to a URL and a
+  headers map and judged by the function the JSON and TOML configs use.
+
+  | Framework | Files | Where the server and headers sit |
+  |---|---|---|
+  | mcp-agent | `mcp_agent.config.yaml`, `mcp-agent.config.yaml` | `mcp.servers.<name>`: `url`, `headers` |
+  | fast-agent | `fast-agent.yaml`, `fastagent.config.yaml` | `mcp.servers.<name>`: `url` or `target` (only an `http://` or `https://` target), `headers` |
+  | Continue | YAML files under a `.continue/` folder (for example `.continue/mcpServers/*.yaml`) | `mcpServers[]`: `url`, `requestOptions.headers` |
+  | LibreChat | `librechat.yaml` | `mcpServers.<name>`: `url`, `headers` |
+  | docker cagent | any YAML file | `remote.url` and `remote.headers` of a `type: mcp` entry in `agents.<n>.toolsets[]` or `toolsets.<n>`, or of an entry of `mcps` |
+
+  The secrets files of mcp-agent and fast-agent (`mcp_agent.secrets.yaml`, `fast-agent.secrets.yaml`) are
+  merged into the same settings by those tools and are meant to be git-ignored. They are read only when
+  no `.gitignore` in the scanned tree ignores them, so a committed copy is a finding and a properly ignored
+  one is not. A file that is present, untracked and not named in a `.gitignore` of the tree is read too;
+  the scan cannot tell it from a committed one.
 - Python and TypeScript source outside test paths: a dict or object entry with one of those names, or
   `authorization_token` (the key Anthropic's MCP connector takes on a server definition), whose value is
   a string literal; `headers["Authorization"] = "..."` and `headers.set("Authorization", "...")`; and,
@@ -65,7 +96,15 @@ What is not flagged: `${VAR}`, `${env:VAR}`, `$VAR`, `%VAR%`, `{{VAR}}`, `<VAR>`
 empty values and placeholders (`your-key-here`, `xxx`, `changeme`, `example`, `dummy` and similar); a
 bare upper-case variable name; values read through `os.environ`, `os.getenv`, `process.env` or a
 secret-manager call; f-strings, templates with a substitution, concatenations and values held in
-variables; a stdio server entry; and any file under a test path.
+variables; a stdio server entry; and a Python or TypeScript file under a test path. A config file under a
+test path is read, and its finding is tagged as a test-path finding, which the scan leaves out of the score
+and the exit code unless `--include-test-paths` is passed.
+
+In YAML only the shapes in the table are read. Not judged: a `headers` map elsewhere in the file (mcp-agent's
+`logger.http_headers` and telemetry exporters, a Continue model's `requestOptions.headers`, a cagent
+toolset that is not `mcp`, fast-agent's `mcp_connect`), the `apiKey` option of a Continue server and the
+`access_token` option of a fast-agent server (neither is a header), LibreChat's `requestHeaders`, a Continue
+block that holds MCP servers as JSON, and a fast-agent `target` that is a package or a command.
 
 **Why it is flaggable.**
 
@@ -113,6 +152,8 @@ rule cannot tell a live credential from a made-up one. The pack's explanation st
 
 - The absence of OAuth or of token exchange, the `act` claim, and whether the agent acts for a user.
 - Credentials in URLs, bodies, stdio `env` maps, `.env` files and model-provider clients.
+- Other YAML files that hold MCP servers (goose, for one, keeps remote extensions in a user-level config set
+  through `goose configure`; no committed form was confirmed, so it is not read).
 - Whether a literal is a real secret.
 
 ---
@@ -141,5 +182,7 @@ Retrieved 2026-12-07.
 - RFC 8693, OAuth 2.0 Token Exchange, `rfc-editor.org/rfc/rfc8693.txt`, section 4.1 ("act" claim).
 - Okta, "What is Agent Gateway?", 8 October 2026,
   `okta.com/blog/product-innovation/okta-agent-gateway-runtime-security/`.
+- The five projects' own code and docs listed in the YAML formats note above (mcp-agent, fast-agent, Continue,
+  LibreChat, docker cagent), read from shallow clones on 2026-12-07 at the commits named there.
 - Okta, "The AI security blind spot in your enterprise", 23 July 2026,
   `okta.com/blog/product-innovation/agent-gateway-runtime-governance/`.
