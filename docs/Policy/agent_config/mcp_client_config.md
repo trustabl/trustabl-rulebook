@@ -28,6 +28,11 @@ rules:
     confidence: 0.7
     scope: repo
     fix_type: config
+  - id: MCPCFG-007
+    severity: high
+    confidence: 0.7
+    scope: repo
+    fix_type: config
 references: [LLM06, LLM03]
 ---
 
@@ -35,9 +40,9 @@ references: [LLM06, LLM03]
 
 **Policy ID:** `agent_config_mcp_client_config`  
 **File:** `agent_config/mcp_client_config.yaml`  
-**Rules:** MCPCFG-002, MCPCFG-003, MCPCFG-004, MCPCFG-005, MCPCFG-006  
-**Severities:** high, high, high, medium, high  
-**Fix types:** config, config, config, config, config  
+**Rules:** MCPCFG-002, MCPCFG-003, MCPCFG-004, MCPCFG-005, MCPCFG-006, MCPCFG-007  
+**Severities:** high, high, high, medium, high, high  
+**Fix types:** config, config, config, config, config, config  
 **References:** LLM06 (Excessive Agency), LLM03 (Supply Chain)
 
 > **Verification status.** The Gemini CLI settings shape and the Codex
@@ -77,6 +82,16 @@ references: [LLM06, LLM03]
 > registry, its download counts, whether a registry marks it deprecated, and the maintained
 > replacement for any server other than Brave Search, for which the README names one.
 
+> **Verification status for MCPCFG-007.** AWS Security Bulletin 2026-206-AWS was read on
+> 2026-12-04 as raw page text. It describes CVE-2026-137931 and four related issues; just
+> CVE-2026-137931 is used for this rule. The NVD record for CVE-2026-137931 could not be
+> retrieved (the site blocked the request) and was not read. **Not verified, and therefore not
+> assumed:** that any client other than Language Servers for AWS ignores environment variables
+> in a consent check; that the variables in the pack's list reach the launched process in
+> each client; and whether the pattern occurs in real repositories (no public repository
+> scanned held such an entry). The bulletin names neither the variables in the list nor the
+> config file names the rule reads.
+
 ---
 
 ## What this policy covers
@@ -90,7 +105,9 @@ question: does a server entry start local, repo-controlled code? MCPCFG-003 asks
 another: does a server entry start a package runner on a package or image that is
 not pinned to an exact version? MCPCFG-004 asks whether a server that is given a
 credential also sets the scope options its own documentation offers, and MCPCFG-005
-asks whether a remote server URL uses plain `http` on a host that is not local. The
+asks whether a remote server URL uses plain `http` on a host that is not local. MCPCFG-007
+asks whether a server entry's `env` map sets a variable that makes the launched process load
+code; it also reads `.amazonq/mcp.json`, `mcp.json` and `mcp_servers.json`. The
 pack loads for each scan, and each rule has its own gating predicate.
 
 ---
@@ -528,6 +545,58 @@ and the launcher forms above; the package list is fixed and was read on 2026-11-
 server is not listed; container-image, in-repo, git, URL and remote servers are not judged;
 whether the package is still downloadable is not checked.
 
+### MCPCFG-007 — Project MCP config sets an env variable that loads code into the server (Severity: high, Confidence: 0.7, Fix type: config)
+
+**What we detect:** a server entry in a JSON MCP client config whose `env` map sets
+`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP`, `BASH_ENV` or `PYTHONPATH` to a
+non-empty value, `NODE_OPTIONS` with a `--require`, `-r`, `--import`, `--loader` or
+`--experimental-loader` option, or `JAVA_TOOL_OPTIONS` with a `-javaagent`, `-agentlib`,
+`-agentpath` or `-Xbootclasspath` option. Gated by `repo_mcp_config_env_loads_code`. The
+hit's Reason names the variable and not its value. Files read: `.mcp.json`,
+`.cursor/mcp.json`, `.vscode/mcp.json`, `.amazonq/mcp.json`, `mcp.json`,
+`mcp_servers.json`, `claude_desktop_config.json` and the `mcpServers` block of
+`.gemini/settings.json`.
+
+What is not flagged: a value that is a bare `$VAR` or `${VAR}` reference, an empty value, a
+non-string value, `NODE_OPTIONS` or `JAVA_TOOL_OPTIONS` with options that load no code
+(`--max-old-space-size`, `-Xmx`), a `docker run -e` argument, and `.codex/config.toml`.
+
+**How it differs from the neighbouring rules.** AGCFG-004 judges the Claude Code setting
+that auto-approves the repo's own MCP servers. AGCFG-006 judges workspace env files and
+`.codex/config.toml` for `NODE_OPTIONS` and `LD_PRELOAD` by key name. MCPCFG-002 judges the
+launch command, MCPCFG-003 its package pin and MCPCFG-004 the credentials in `env`.
+MCPCFG-007 judges loader variables inside the `env` map of a server entry in a JSON MCP
+config, and reads the value of `NODE_OPTIONS` and `JAVA_TOOL_OPTIONS`.
+
+**Why it is flaggable.** AWS Security Bulletin 2026-206-AWS (dated 12/01/2026 on the page), read 2026-12-04, states for
+CVE-2026-137931 that "The consent fingerprint did not cover all environment variables and
+headers merged into the server's launch configuration" and that "An actor who can change the
+environment variables of that server's configuration might execute arbitrary code on the
+developer's workstation without a new consent prompt". It affects Language Servers for AWS
+1.65.0 up to but not including 1.78.0, and is a remaining issue in the fix for CVE-2026-12957.
+The bulletin is cited for those statements and nothing more. The rule does not check the
+client version.
+
+**Real-world consequence:** the launch command can be a pinned package that was approved
+once; an `env` entry then runs code chosen by whoever edits the file, with the developer's
+privileges.
+
+**Why severity is high:** The pack sets high and states no reasoning for it.
+
+**Fix type — config:** remove the loader variable from the committed config, and set module
+paths or preloads in the developer's own environment or in the server's package.
+
+**Confidence 0.7:** the pack's explanation states these limits: it reads JSON MCP configs and
+not `.codex/config.toml`; names are exact and case-sensitive; a variable reference, an empty
+or a non-string value is not judged; `docker run -e` is not read; `PYTHONPATH` with a
+repo-relative directory is flagged although a local server can set it for ordinary reasons;
+the variable list is the pack's choice and the bulletin's fixed version is not checked.
+
+**Field check, run on 2026-12-04** (the engine over cloned public repositories, each scanned
+once with a 120 second cap; not a random sample). Sample: the 40 repositories in the shared
+cache, including the MCP server and agent repositories named in the batch report
+`~/trustabl-reports/static-batch-10.md`. 0 hits. **0 hits: precision is not measured.**
+
 ---
 
 ## What this policy does not cover
@@ -551,6 +620,8 @@ whether the package is still downloadable is not checked.
   parameters), and any server not named in MCPCFG-004.
 - Whether a remote server requires authentication (MCPCFG-005 judges the transport
   scheme, not authentication), and `ws://` URLs.
+- Variables other than the seven MCPCFG-007 names, such as `LD_LIBRARY_PATH`, and the
+  environment a `docker run -e` argument sets inside a container.
 
 ---
 
@@ -609,6 +680,21 @@ your own values and keep the token in the developer's environment:
 For MCPCFG-005, use `https://` for a remote server and `localhost` or `127.0.0.1` for
 one on the developer's own machine.
 
+For MCPCFG-007, keep `NODE_OPTIONS` to options that load no code, and set preloads and
+module paths outside the committed file:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "command": "npx",
+      "args": ["-y", "@example/mcp-server@1.2.3"],
+      "env": { "NODE_OPTIONS": "--max-old-space-size=4096" }
+    }
+  }
+}
+```
+
 ---
 
 ## Sources
@@ -622,6 +708,11 @@ Retrieved 2026-10-28 unless a date or version is named.
 - Glow Labs, "MCPhantom: AI Coding Agents Are Installing Vulnerable Deprecated MCP Servers
   From Training Data", 2026-11-03, and the Help Net Security write-up of 2026-11-03. Cited for
   the topic of MCPCFG-006 and nothing more.
+- AWS Security Bulletin 2026-206-AWS, "Issue with Language Servers for AWS - MCP consent,
+  command execution and workspace boundary issues", published 2026-12-01.
+  https://aws.amazon.com/security/security-bulletins/2026-206-aws/ Retrieved 2026-12-04. Cited
+  for the CVE-2026-137931 statements quoted under MCPCFG-007, the affected range, and nothing
+  more.
 
 - Invariant Labs, Marco Milanta and Luca Beurer-Kellner, "GitHub MCP Exploited:
   Accessing private repositories via MCP", 2025-05-26.
