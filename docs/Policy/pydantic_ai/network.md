@@ -75,8 +75,8 @@ loop blocks on it, so it is both an availability incident and an injection-pulla
 lever — the pack rates it high to match that dual exposure. **Fix type — code:**
 adding `timeout=` is a tool-source edit. **Confidence 0.85:** the rule looks for the
 `timeout` kwarg on the recognized callees, so it over-fires when a timeout is set
-another way (a session default, an `httpx.Client(timeout=...)` the call inherits)
-and under-fires on request libraries outside the recognized `requests`/`httpx` set.
+another way (a `requests.Session` default or adapter, a client built in another
+function or module) and under-fires on request libraries outside the recognized `requests`/`httpx` set.
 
 ---
 
@@ -86,13 +86,17 @@ and under-fires on request libraries outside the recognized `requests`/`httpx` s
   bespoke HTTP client. (`urllib.request.urlopen`/`urlopen`, `requests.Session`
   aliases, and aliased `aiohttp` sessions ARE covered since the 2026-07
   harmonization.)
-- A timeout set through a mechanism other than the per-call `timeout=` kwarg — a
-  `requests.Session` default, an `httpx.Client(timeout=...)` the call inherits, or a
-  socket-level default — the rule cannot see it and fires anyway.
+- A timeout set through a mechanism other than the per-call `timeout=` kwarg or a
+  `timeout=` on the constructor of a client built in the function or held on
+  `self` — a `requests.Session` default or adapter, a client built in another
+  function or module, or a socket-level default — the rule cannot see it and
+  fires anyway.
 - Whether the chosen timeout value is *appropriate*. A call with `timeout=600`
   satisfies the rule but still hangs the agent run for ten minutes.
 - *Where* the request goes — a model-controlled destination is the separate SSRF
   concern of **PYD-005** (ssrf.md). PYD-006 is only about the missing timeout.
+- **Client-level timeout.** A Python client created in the tool function (`c = httpx.Client(timeout=10)` or `with httpx.Client(timeout=10) as c:`), or held on `self` and built once in `__init__`, is read as bounded: a call through it that sets no `timeout` of its own does not fire PYD-006. `timeout=None` on the client or on the call still fires, and so does a client with no timeout. A timeout passed as a variable (`timeout=<name>`) is read as bounded whatever the variable holds, so a variable that can be `None` at run time is a false negative. A `**` spread in the constructor is also read as bounded.
+- **Clients held on `self`.** The checks on this page read a call through such a client like a call through a local one, within the rule's callee list. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
 
 ---
 

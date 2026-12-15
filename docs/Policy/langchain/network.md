@@ -140,8 +140,10 @@ Honest engine / scope limitations for LC-007:
   `requests.Session` (or similar) may not be visible at the per-call site, so the
   rule can still fire.
 - **Other Session methods** — only `Session.get` and `Session.post` are listed
-  callees; `Session.put` / `delete` / `patch` / `head` / `request` without a
-  timeout are not flagged.
+  callees, but a session bound to a variable in the function (or held on `self`)
+  is read by its verb, so `s.put(url)` is read as `requests.put`, which is
+  listed. A call on a session built inline (`requests.Session().put(url)`) or on
+  one created in another function or module is not flagged.
 - **Helper / wrapper functions** — a call that goes through a local helper which
   injects `timeout=` can escape detection if the tool body only shows the helper
   call.
@@ -152,7 +154,8 @@ Honest engine / scope limitations for LC-007:
   timeout; do not treat a bare `httpx.get(url)` as LC-007).
 - **Alias / interprocedural limits** — inherited from the engine: aliases and
   callees resolved only within the scanned function boundary may miss or
-  over-match across modules.
+  over-match across modules. The one exception is a `self.<attr>` client built
+  once in `__init__` (see below).
 
 Also out of scope (by design, not engine blind spots):
 
@@ -162,6 +165,8 @@ Also out of scope (by design, not engine blind spots):
   [langchain/ssrf.md](ssrf.md) (LC-005 / LC-013).
 - Retry policy quality, circuit breakers, and connection-pool sizing beyond the
   single-attempt timeout.
+- **Client-level timeout.** A Python client created in the tool function (`c = httpx.Client(timeout=10)` or `with httpx.Client(timeout=10) as c:`), or held on `self` and built once in `__init__`, is read as bounded: a call through it that sets no `timeout` of its own does not fire LC-007. `timeout=None` on the client or on the call still fires, and so does a client with no timeout. A timeout passed as a variable (`timeout=<name>`) is read as bounded whatever the variable holds, so a variable that can be `None` at run time is a false negative. A `**` spread in the constructor is also read as bounded.
+- **Clients held on `self`.** The checks on this page read a call through such a client like a call through a local one, within the rule's callee list. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
 
 Do **not** treat literal `timeout=None` as a detection limitation: the engine
 counts it as missing, same as an omitted kwarg.

@@ -91,9 +91,11 @@ explicit `timeout=`. Same reasoning as OAI-005/011.
 Add `timeout=` to the call — a source edit; no hook or sandbox injects it.
 
 **Confidence 0.85:**
-Same profile as the OpenAI network rules — a client whose timeout is configured
-on a `Session`/`Client` object rather than the call site can be a false positive,
-and a request behind a cross-module helper a false negative.
+Same profile as the OpenAI network rules — a timeout configured on a
+`requests.Session` adapter, or on a client built in another function or module,
+rather than the call site can be a false positive, and a request behind a
+cross-module helper a false negative. A `timeout=` on the constructor of a
+client built in the function or held on `self` is read as bounded.
 
 ### CSDK-020 — TypeScript Claude SDK tool HTTP call has no timeout (Severity: high, Confidence: 0.6, Fix type: code)
 
@@ -151,6 +153,8 @@ That list is CSDK-003's Python callee list. CSDK-020 is a separate TypeScript
 rule, and the pack states no limits for it. `claude_sdk/network.yaml` has
 CSDK-003 (`language: python`) and CSDK-020 (`language: typescript`) only, so
 tools in other languages are not covered.
+- **Client-level timeout.** A Python client created in the tool function (`c = httpx.Client(timeout=10)` or `with httpx.Client(timeout=10) as c:`), or held on `self` and built once in `__init__`, is read as bounded: a call through it that sets no `timeout` of its own does not fire CSDK-003. `timeout=None` on the client or on the call still fires, and so does a client with no timeout. A timeout passed as a variable (`timeout=<name>`) is read as bounded whatever the variable holds, so a variable that can be `None` at run time is a false negative. A `**` spread in the constructor is also read as bounded.
+- **Clients held on `self`.** The checks on this page read a call through such a client like a call through a local one, within the rule's callee list. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
 
 ---
 

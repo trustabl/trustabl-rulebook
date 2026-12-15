@@ -98,12 +98,16 @@ false-negative scenarios for it. Its comments on the match explain the bare
 
 - **Callees outside the list.** The match names the callees listed
   [above](#what-this-policy-covers); the pack names no others. For example,
-  `requests.Session.put` is not in the list, and neither are the
-  `aiohttp.ClientSession` methods other than `get` and `post`.
+  the `aiohttp.ClientSession` methods other than `get` and `post` are not in the
+  list. A `requests` session bound to a variable is read by its verb (`s.put(...)`
+  as `requests.put`, which is listed); one built inline
+  (`requests.Session().put(...)`) is not read.
 - **The timeout value.** The match looks for a missing `timeout` keyword; the
   pack states no check on the value passed.
 - **Languages other than Python.** The rule is declared for
   `language: python` only.
+- **Client-level timeout.** A Python client created in the tool function (`c = httpx.Client(timeout=10)` or `with httpx.Client(timeout=10) as c:`), or held on `self` and built once in `__init__`, is read as bounded: a call through it that sets no `timeout` of its own does not fire CREW-007. `timeout=None` on the client or on the call still fires, and so does a client with no timeout. A timeout passed as a variable (`timeout=<name>`) is read as bounded whatever the variable holds, so a variable that can be `None` at run time is a false negative. A `**` spread in the constructor is also read as bounded.
+- **Clients held on `self`.** The checks on this page read a call through such a client like a call through a local one, within the rule's callee list. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
 - The pack states no other limits for this rule.
 
 ---
