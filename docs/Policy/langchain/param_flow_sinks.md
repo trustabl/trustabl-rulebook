@@ -63,8 +63,9 @@ a tool; the sole source is a parameter of the tool.
 - **LC-205** (Python): the sink is the namespace argument of `get`, `put`, `search`, `delete`
   or `list_namespaces`, or an async form, on a receiver whose name contains `store`.
 - **LC-207** (Python): the sink is the template text of a Jinja-style engine: `jinja2.Template`
-  (first positional or `source=`), `from_string` on any receiver (Jinja `Environment`,
-  `SandboxedEnvironment` and `NativeEnvironment` alike) and Flask `render_template_string`. Text
+  (first positional or `source=`), `from_string` on any receiver except a capitalized class name
+  not imported from `jinja2` (Jinja `Environment`, `SandboxedEnvironment` and `NativeEnvironment`
+  alike, and any other object with a `from_string` method) and Flask `render_template_string`. Text
   joined into the template with an f-string, `+`, `.format` or `%` counts; values passed to
   `.render()` are not sinks. It has its own predicate so that a build below schema 63 skips the rule
   with META-005 instead of rejecting this file over a sink value it does not know.
@@ -160,8 +161,10 @@ that runs the tool. Passing the same text as a `.render()` value is safe.
 the render context to configuration and secrets the agent process holds.
 
 **Severity — why high:** the impact class is code running with the render context, as in
-CVE-2026-120353. It is not critical because a `SandboxedEnvironment`, when used, narrows what the
-template can reach; it is still reported because the sandbox does not limit what the context exposes.
+CVE-2026-120353. It is high, not critical, because the engine does not resolve the environment behind
+the call. `jinja2.Template` and Flask `render_template_string` are never sandboxed, and injection there
+can run code, but the check does not determine whether a given call is sandboxed or whether the
+template reaches code.
 
 **Fix type — code:** render a constant template and pass the parameter as a value; if callers must pick
 a template, map a fixed set of names to reviewed files loaded with `get_template`.
@@ -169,8 +172,10 @@ a template, map a fixed set of names to reviewed files loaded with `get_template
 **Confidence 0.5:** the call shape is specific to template parsing, and the flow reads one function.
 The pack's explanation states these limits: just the tool's own function is read, so a parameter
 passed to a helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation and
-an `if` test end the flow, and the check does not judge whether the test is a sound allowlist; a
-sandboxed environment is still reported; `get_template`, `render_template` and `string.Template` are
+an `if` test end the flow, and the check does not judge whether the test is a sound allowlist;
+`from_string` is matched on any receiver except a capitalized class name not imported from jinja2, so
+another object with a `from_string` method is still reported; a sandboxed environment is still
+reported; `get_template`, `render_template` and `string.Template` are
 not read. No true positive was seen outside the fixture.
 
 ---

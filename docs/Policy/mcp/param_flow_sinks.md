@@ -121,8 +121,9 @@ and a fixed list of string and path wrappers.
   tainted for any other sink.
 
 - **MCP-234** (Python): the sink is the template text of a Jinja-style engine: `jinja2.Template`
-  (first positional or `source=`), `from_string` on any receiver (Jinja `Environment`,
-  `SandboxedEnvironment` and `NativeEnvironment` alike) and Flask `render_template_string`. Text
+  (first positional or `source=`), `from_string` on any receiver except a capitalized class name
+  not imported from `jinja2` (Jinja `Environment`, `SandboxedEnvironment` and `NativeEnvironment`
+  alike, and any other object with a `from_string` method) and Flask `render_template_string`. Text
   joined into the template with an f-string, `+`, `.format` or `%` counts. Values passed to
   `.render()` are not sinks. It has its own predicate for the same reason as MCP-224 (schema 63).
 
@@ -308,20 +309,23 @@ makes the model send `{{ ... }}` that walks from the render context to configura
 server holds, or through objects in the context to code execution in the server process.
 
 **Severity — why high:** the impact class is code running in the server with the render context, as
-in CVE-2026-120353. It is below MCP-216's critical because a `SandboxedEnvironment`, when used, narrows
-what the template can reach; it is still reported because the sandbox does not limit what the context
-exposes.
+in CVE-2026-120353. It is high, below MCP-216's critical, because the engine does not resolve the
+environment behind the call. `jinja2.Template` and Flask `render_template_string` are never sandboxed,
+and injection there can run code, but the check does not determine whether a given call is sandboxed or
+whether the template reaches code.
 
 **Fix type — code:** render a constant template and pass the parameter as a value; if callers must pick
 a template, map a fixed set of names to reviewed files loaded with `get_template`.
 
-**Confidence 0.5:** the call shape is specific to template parsing, and the flow reads one function. The
-pack's explanation states these limits: just the tool's own function is read, so a parameter passed to a
-helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation and an `if` test
-end the flow, and the check does not judge whether the test is a sound allowlist; a sandboxed
-environment is still reported; `get_template`, `render_template` and `string.Template` are not read. A
-tool whose purpose is to render user-authored templates in a sandbox with an empty context is reported
-and may be a false positive. No true positive was seen outside the fixture.
+**Confidence 0.5:** the call shape is specific to template parsing, and the flow reads one function.
+The pack's explanation states these limits: just the tool's own function is read, so a parameter
+passed to a helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation and
+an `if` test end the flow, and the check does not judge whether the test is a sound allowlist;
+`from_string` is matched on any receiver except a capitalized class name not imported from jinja2, so
+another object with a `from_string` method is still reported; a sandboxed environment is still
+reported; `get_template`, `render_template` and `string.Template` are not read. A tool whose purpose
+is to render user-authored templates in a sandbox with an empty context is reported and may be a false
+positive. No true positive was seen outside the fixture.
 
 ### MCP-219 — TypeScript MCP tool parameter reaches a child process or file call without normalization (Severity: high, Confidence: 0.45, Fix type: code)
 

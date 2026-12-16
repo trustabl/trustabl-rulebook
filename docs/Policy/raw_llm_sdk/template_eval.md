@@ -54,16 +54,19 @@ This policy has two repo-scope rules over Python code. The `raw_llm_sdk` categor
 scan, so each rule's own predicate gates it. Files under test paths are not judged.
 
 - **RAW-004** reads `RepoInventory.RepoFlows` through `repo_llm_output_reaches_template_source`. The
-  one-function taint pass runs over every function of a file that holds both a chat-model call
-  marker and a template-call marker (`Template(`, `from_string(`, `render_template_string(`). The
+  one-function taint pass runs over every function of a file that holds both a chat-model call marker
+  and a template marker (`jinja2`, `render_template_string` or `from_string(`; the module name stands
+  in for the call, so an import alias such as `from jinja2 import Template as T` still passes). The
   source is the result of a chat-model SDK call from the same fixed list as RAW-003 (the OpenAI chat,
   completions and responses calls, the Anthropic messages call, Gemini `generate_content`, LiteLLM,
   Ollama, `invoke` on a model object). The sink class `template_source` is the template text of
   `jinja2.Template` (first positional or `source=`, including `Template` imported from `jinja2`),
-  `<any>.from_string` (first positional or `source=`; an `Environment`, `SandboxedEnvironment` or
-  `NativeEnvironment` receiver alike, not checked by type) and Flask `render_template_string`. Text
-  joined into the template with an f-string, `+`, `.format` or `%` counts. Values passed to
-  `.render(...)` are not sinks. The rule reports one finding per flow, on the template call.
+  `<recv>.from_string` (first positional or `source=`; matched on any receiver except a capitalized
+  class name not imported from `jinja2`, such as `Recipe.from_string`, so an `Environment`,
+  `SandboxedEnvironment` or `NativeEnvironment` receiver and any other object with a `from_string`
+  method are reported alike) and Flask `render_template_string`. Text joined into the template with an
+  f-string, `+`, `.format` or `%` counts. Values passed to `.render(...)` are not sinks. The rule
+  reports one finding per flow, on the template call.
 - **RAW-005** reads the code fact kind `template_fields_rendered_in_execute` through
   `repo_template_fields_rendered_in_execute`. In a Python file that imports `airflow` (`import
   airflow`, `import airflow.x`, `from airflow... import ...`), discovery records each call of
@@ -122,7 +125,10 @@ process.
 **Severity — why high, above RAW-003's medium:** rendering model text as a Jinja template has few
 legitimate uses, while RAW-003's shell and code-execution sinks are often deliberate sandboxed code
 runners. The impact class is the same as the CVE's: code that runs with whatever the render context
-exposes. It is not critical because a sandboxed environment narrows what the template can reach.
+exposes. It is high, not critical, because the engine does not resolve the environment behind the
+call. `jinja2.Template` and Flask `render_template_string` are never sandboxed, and injection there
+can run code, but the check does not determine whether a given call is sandboxed or whether the
+template reaches code.
 
 **Fix type — code:** the template must become a constant and the reply a value passed to `.render()`;
 no configuration closes this.
@@ -130,10 +136,11 @@ no configuration closes this.
 **Confidence 0.4:** the pack's explanation states these limits: a single function is read; a value
 passed to a helper that builds the template, and a model call made in a helper, are not found; model
 calls are matched by name from a fixed list, so a wrapper with another name is not a source; an `if`
-test that raises or returns ends the flow without a check that it is an allowlist. False positives: a
-template call whose environment has an empty or constant context still reports, and so does an
-application that intends the model to write templates and sandboxes them. No true positive was seen
-outside the fixture.
+test that raises or returns ends the flow without a check that it is an allowlist; `from_string` is
+matched on any receiver except a capitalized class name not imported from jinja2, so another object
+with a `from_string` method is still reported. False positives: a template call whose environment has
+an empty or constant context still reports, and so does an application that intends the model to write
+templates and sandboxes them. No true positive was seen outside the fixture.
 
 ### RAW-005 — An Airflow operator renders its template fields again in execute (Severity: high, Confidence: 0.6, Fix type: code)
 
