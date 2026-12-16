@@ -42,21 +42,30 @@ This policy has one rule. **VAI-202** is repo scope, gated by the predicate
 reads TypeScript and JavaScript files outside test paths that import from `ai`, `ai/react` or
 `@ai-sdk/react`. In each such file it tracks chat message values: the `messages` field of
 `useChat(...)` and the `completion` field of `useCompletion(...)` (destructured, renamed, or read
-as `chat.messages` from a name bound to the hook result); a parameter or destructured prop whose
-type names `UIMessage`, `Message`, `UIMessagePart`, `TextUIPart` or `CoreMessage` imported from the
+as `chat.messages` from a name bound to the hook result); a parameter or destructured prop annotated
+directly with `UIMessage`, `Message`, `UIMessagePart`, `TextUIPart` or `CoreMessage` imported from the
 SDK; the first callback parameter of `map`, `forEach`, `filter` or `flatMap` over a tracked value,
-and the variable of `for (... of <tracked>)`; and a variable bound to an expression that holds a
-tracked name. It records one fact, with file and line, for each sink a tracked value reaches:
-`dangerouslySetInnerHTML`, an assignment (`=` or `+=`) to `innerHTML` or `outerHTML`,
-`insertAdjacentHTML`, `document.write` or `writeln`, and the children of a JSX element whose
-`rehypePlugins` list names `rehype-raw` and not `rehype-sanitize` (react-markdown). A tracked name
-inside the argument of `sanitize`, `sanitizeHtml`, `xss` or `escapeHtml` (bare or as a member name,
-so `DOMPurify.sanitize` counts) does not count. The rule reports one finding per fact, on the sink.
+and the variable of `for (... of <tracked>)`; and a variable declarator (`const`, `let` or `var`)
+whose value holds a tracked name. Type aliases and interfaces are not followed, whether declared in
+the same file or another (`type Props = { message: UIMessage }` with a prop typed `Props` is not
+tracked), and neither is a typed local (`const m: UIMessage = ...`). A `.length` read is a number,
+not message text, and does not count. It records one fact, with file and line, for each sink a
+tracked value reaches: `dangerouslySetInnerHTML`, an assignment (`=` or `+=`) to `innerHTML` or
+`outerHTML`, `insertAdjacentHTML`, `document.write` or `writeln`, and the children (or `children=`)
+of any JSX element whose `rehypePlugins` list names `rehype-raw` with no `rehype-sanitize` after it
+(react-markdown, Streamdown or another component; plugins run in list order, so a sanitizer listed
+before `rehype-raw` does not clean its output). A markdown component without such a list is not
+read. A tracked name inside the argument of `sanitize`, `sanitizeHtml`, `xss` or `escapeHtml` (bare
+or as a member name, so `DOMPurify.sanitize` counts) does not count. The rule reports one finding per
+fact, on the sink.
 
-The `vercel_ai` pack loads only when the scan finds the SDK in code: a `tool()` or `dynamicTool()`
-call, a `ToolLoopAgent`, or a `generateText` / `streamText` / `generateObject` / `streamObject` call
-that passes `tools`. A Next.js chat app usually holds its route in the same repo; one whose route
-has no tools, or a repo that holds the chat UI alone, is not judged.
+The `vercel_ai` pack loads only when the scan finds the SDK in code, in a TypeScript or JavaScript
+file that imports from `ai` (exactly; `ai/react` and `@ai-sdk/react` do not count): a `tool()` or
+`dynamicTool()` call, a `new ToolLoopAgent(...)` or `new Experimental_Agent(...)`, or a
+`generateText`, `streamText`, `generateObject` or `streamObject` call whose options object has a
+`tools` property. A declared `ai` dependency alone does not load it. A Next.js chat app usually holds
+its route in the same repo; one whose model calls pass no tools, or a repo that holds the chat UI
+alone, is not judged.
 
 ---
 
@@ -88,8 +97,8 @@ commands.
 
 **What we detect:** a file that imports the Vercel AI SDK, where a tracked chat message value (see
 *What this policy covers*) reaches `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML`,
-`insertAdjacentHTML`, `document.write` / `writeln`, or the children of a react-markdown element with
-`rehype-raw` and no `rehype-sanitize`, outside a named sanitizer call. Gated by
+`insertAdjacentHTML`, `document.write` / `writeln`, or the children of a JSX element whose
+`rehypePlugins` names `rehype-raw` with no `rehype-sanitize` after it, outside a named sanitizer call. Gated by
 `repo_ai_message_rendered_as_html: true` (fact kind `ai_message_raw_html`). Only `messages` and
 `completion` are hook sources: `input` is the user's own draft, not model output.
 
@@ -106,35 +115,41 @@ embedded HTML.
   page the model browsed makes it emit a handler that calls `require('child_process')`, as the
   SiYuan advisory describes.
 
-**Why severity is high and not critical:** the parent trace rule for this pattern is high, and the
-SiYuan class is script execution in the user's session, with host compromise in a desktop app that
-grants Node.js to the page. It is not critical because exploitation needs content the attacker can
-place in front of the model and a reply that carries it to the sink; neither is guaranteed, and a
-Content Security Policy without `unsafe-inline` blocks inline handlers in a browser.
+**Why severity is high and not critical:** the trace rule for this pattern,
+`trustabl.agent_output_raw_html` in trustabl/agent-opentelemetry-rules, is high, and the SiYuan
+class is script execution in the user's session, with host compromise in a desktop app that grants
+Node.js to the page. It is not critical because exploitation needs content the attacker can place in
+front of the model and a reply that carries it to the sink; neither is guaranteed, and a Content
+Security Policy without `unsafe-inline` blocks inline handlers in a browser.
 
 **Fix type — code:** the render path must change: render as text, drop `rehype-raw`, or sanitize
 right before insertion. No configuration option of the SDK does this.
 
 **Confidence 0.5:** the tracking is file-local and flow-insensitive, and sanitizers are matched by
-name. False negatives: a message typed with a project alias from another file (the chatbot
-template's `ChatMessage`), markup built in another file and passed in as a string, and renderers
-other than react-markdown with `rehypePlugins` (such as Streamdown). False positives: a tracked name
-counts anywhere in the file, so two components that both use `m` share it; a sanitizer with another
-name (for example a wrapper `cleanHtml`) is not credited; and a value that is in fact constant or
-already escaped upstream is still reported.
+name. False negatives: a message typed through a type alias or interface, in the same file or
+another (the chatbot template's `ChatMessage`, or `type Props = { message: UIMessage }`), or held in
+a typed local; markup built in another file and passed in as a string; and a markdown component that
+has no `rehypePlugins` list naming `rehype-raw` (such as Streamdown relying on its defaults). False
+positives: a tracked name counts anywhere in the file, so two components that both use `m` share it;
+a sanitizer with another name (for example a wrapper `cleanHtml`) is not credited; and a value that
+is in fact constant or already escaped upstream is still reported.
 
 ---
 
 ## What this policy does not cover
 
-- **Project type aliases.** A prop typed `ChatMessage`, where `ChatMessage = UIMessage<...>` is
-  declared in another file, is not tracked. Vercel's chatbot template uses this shape, so recall on
+- **Type aliases, interfaces and typed locals.** Only a parameter or destructured prop annotated
+  directly with an SDK message type is a typed source. A prop typed `ChatMessage`, where
+  `ChatMessage = UIMessage<...>` is declared in another file, is not tracked, and neither is a prop
+  typed `Props` where `type Props = { message: UIMessage }` sits in the same file, or a local
+  declared `const m: UIMessage = ...`. Vercel's chatbot template uses the first shape, so recall on
   real apps built from it is low.
 - **Cross-file flow.** Tracking stays in one file. Markup built elsewhere and passed in as a string
   prop that is not typed as an SDK message is not read.
-- **Other renderers.** Streamdown, AI Elements' `MessageResponse` and other markdown components are
-  not read, whatever their plugin defaults. Vue (`v-html`) and Svelte (`{@html}`) templates and
-  server-side rendering helpers are not read.
+- **Plugin defaults.** A markdown component (Streamdown, AI Elements' `MessageResponse` or another)
+  is read only through an explicit `rehypePlugins` list that names `rehype-raw`; the plugins it
+  applies by default are not read. Vue (`v-html`) and Svelte (`{@html}`) templates and server-side
+  rendering helpers are not read.
 - **Repos where the pack does not load.** A chat app whose route calls `streamText` without `tools`,
   or a UI-only repo, is never judged (see *What this policy covers*).
 - **Sanitizer quality.** A function named `sanitize` that does not sanitize is trusted, and a
@@ -142,7 +157,8 @@ already escaped upstream is still reported.
 - **Agent-reported links with unsafe schemes.** Coder's advisory GHSA-5wcx-v9qj-4gj6 is the pattern:
   an agent-supplied link saved and shown without a scheme check. Statically, any `href={x}` would be
   a candidate, so the false-positive rate would be high; there is no scanner rule for it. The trace
-  rule covers it at run time.
+  rule `trustabl.agent_link_unchecked_scheme` in trustabl/agent-opentelemetry-rules covers it at run
+  time.
 - **Electron `webPreferences`.** `nodeIntegration: true` or `contextIsolation: false` turns a
   raw-HTML bug into host compromise, but it is a separate misconfiguration with its own fix and is
   not judged here.
@@ -189,7 +205,8 @@ export function RichReply({ text }: { text: string }) {
 
 1. Sanitize at the sink, not earlier: a value sanitized and then passed through another converter
    is not sanitized any more.
-2. If you need `rehype-raw`, add `rehype-sanitize` after it in `rehypePlugins`.
+2. If you need `rehype-raw`, add `rehype-sanitize` after it in `rehypePlugins`: plugins run in list
+   order, so a sanitizer listed before `rehype-raw` does not clean its output.
 3. Serve a Content Security Policy without `unsafe-inline` for scripts, so an injected handler does
    not run even if markup gets through.
 4. In Electron, keep `contextIsolation: true` and `nodeIntegration: false` for any window that shows
