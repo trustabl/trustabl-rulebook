@@ -333,7 +333,8 @@ const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(1
   TypeScript, a membership test unrelated to the URL host that sits beside a
   `.host` read over-credits and silences the rule. Redirects and non-HTTPS
   schemes are not detected.
-  
+- **Clients held on `self`.** The Python dynamic-URL and unpinned-scheme checks on this page read a call through such a client like a call through a local one. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
+
 ---
 
 ## Recommendations beyond the fix

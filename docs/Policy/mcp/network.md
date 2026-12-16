@@ -107,7 +107,8 @@ Sources, retrieved 2026-11-05:
 A call to one of the listed HTTP client callees where the `timeout` keyword
 argument is absent from the call site, or is present with a literal `None`.
 This is a structural check on the call's keyword arguments, not a search of the
-handler body text. It resolves aliases within a single function, so
+handler body text. It resolves aliases within a single function (and a `self.<attr>` client built
+once in `__init__`, see the limits below), so
 `s = aiohttp.ClientSession(); s.get(url)` canonicalizes to
 `aiohttp.ClientSession.get`.
 
@@ -147,13 +148,15 @@ timeout into a call that does not accept one.
 **Confidence 0.85:**  
 The gap is not uncertainty about the mechanism; a missing `timeout` on these
 callees genuinely means no timeout. It reflects the limits of the callee list
-and of single-function alias resolution. **False positives:** a timeout
-configured at client construction rather than at the call site, such as
-`httpx.Client(timeout=10.0)` or
-`aiohttp.ClientSession(timeout=ClientTimeout(total=10))`, satisfies the concern
-but leaves the call site bare, so the rule fires on safe code. The same applies
-to a `requests.Session` with a custom transport adapter that enforces a timeout,
-and to a call already wrapped in `asyncio.wait_for(...)`. **False negatives:** a
+and of alias resolution (one function, plus a `self.<attr>` client). **False positives:** a timeout
+set somewhere the rule does not read satisfies the concern but leaves the call
+site bare, so the rule fires on safe code: a `requests.Session` with a custom
+transport adapter that enforces a timeout, a call already wrapped in
+`asyncio.wait_for(...)`, or a client built in another function or module. A
+`timeout=` on the constructor of an `httpx` or `aiohttp` client bound in the
+function, such as `httpx.Client(timeout=10.0)` or
+`aiohttp.ClientSession(timeout=ClientTimeout(total=10))`, or held on `self` as
+described below, is read as bounded. **False negatives:** a
 client aliased across a function or module boundary is not resolved, so a helper
 that returns a configured session hides the call from the rule.
 
@@ -205,15 +208,20 @@ positives, false negatives, or other limits for MCP-024.
 
 ## What this policy does not cover
 
-- **Session methods outside `get` and `post`.** The callee list includes
-  `requests.Session.get` and `requests.Session.post` but not `Session.put`,
-  `Session.delete`, `Session.patch`, `Session.head`, or `Session.request`. A
-  mutating call through a session is a false negative.
+- **Sessions not bound to a variable.** The callee list names
+  `requests.Session.get` and `requests.Session.post`, but a session bound to a
+  variable in the function (or held on `self`) is read by its verb, so
+  `s.put(url)` is read as `requests.put`, which is listed. A call on a session
+  built inline (`requests.Session().put(url)`), or on one created in another
+  function or module, is not read, so a mutating call through it is a false
+  negative.
 - **`aiohttp` verbs outside `get` and `post`.** `aiohttp.ClientSession.put`,
   `.delete`, and `.patch` are not listed, so async mutating calls escape.
-- **Instance-level `httpx` calls.** The list covers the module-level `httpx.get`
-  and friends, not `httpx.Client(...).get(...)` or `httpx.AsyncClient`. It also
-  omits `httpx.stream`.
+- **`httpx` clients not bound to a variable.** A client bound in the function
+  (`c = httpx.Client()`, `async with httpx.AsyncClient() as c`) or held on `self`
+  is read: `c.get(url)` is read as `httpx.get`. A client built inline
+  (`httpx.Client().get(url)`), or created in another function or module, is not
+  read. The list also omits `httpx.stream`.
 - **HTTP clients outside the list entirely.** `urllib3` used directly,
   `http.client`, `pycurl`, and vendored SDK clients (`boto3`, `openai`,
   `stripe`) all make outbound calls the rule never inspects, and several default
@@ -233,6 +241,8 @@ positives, false negatives, or other limits for MCP-024.
   and the pack states no limits for it.
 - **Languages other than Python and TypeScript.** `mcp/network.yaml` has
   MCP-004 (`language: python`) and MCP-024 (`language: typescript`) only.
+- **Client-level timeout.** A Python client created in the tool function (`c = httpx.Client(timeout=10)` or `with httpx.Client(timeout=10) as c:`), or held on `self` and built once in `__init__`, is read as bounded: a call through it that sets no `timeout` of its own does not fire MCP-004. `timeout=None` on the client or on the call still fires, and so does a client with no timeout. A timeout passed as a variable (`timeout=<name>`) is read as bounded whatever the variable holds, so a variable that can be `None` at run time is a false negative. A `**` spread in the constructor is also read as bounded.
+- **Clients held on `self`.** The checks on this page read a call through such a client like a call through a local one, within the rule's callee list. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
 
 ---
 

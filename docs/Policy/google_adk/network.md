@@ -86,9 +86,10 @@ mitigation short of an explicit `timeout=`.
 
 **Fix type — code:** add `timeout=` to the call.
 
-**Confidence 0.85:** same profile as the other network rules — a client whose
-timeout is configured on a session object, or a request behind a cross-module
-helper, can be a false positive/negative.
+**Confidence 0.85:** same profile as the other network rules — a timeout
+configured on a `requests.Session` adapter, or a request behind a cross-module
+helper, can be a false positive/negative. A `timeout=` on an `httpx` or
+`aiohttp` client built in the function or held on `self` is read as bounded.
 
 ### ADK-017 — TypeScript FunctionTool HTTP call has no timeout (Severity: high, Confidence: 0.6, Fix type: code)
 
@@ -144,6 +145,8 @@ Those gaps describe ADK-003's Python callee list. ADK-017 is a separate
 TypeScript rule, and the pack names no limits for it.
 `google_adk/network.yaml` holds two rules, ADK-003 (`language: python`) and
 ADK-017 (`language: typescript`), so tools in other languages are not covered.
+- **Client-level timeout.** A Python client created in the tool function (`c = httpx.Client(timeout=10)` or `with httpx.Client(timeout=10) as c:`), or held on `self` and built once in `__init__`, is read as bounded: a call through it that sets no `timeout` of its own does not fire ADK-003. `timeout=None` on the client or on the call still fires, and so does a client with no timeout. A timeout passed as a variable (`timeout=<name>`) is read as bounded whatever the variable holds, so a variable that can be `None` at run time is a false negative. A `**` spread in the constructor is also read as bounded.
+- **Clients held on `self`.** The checks on this page read a call through such a client like a call through a local one, within the rule's callee list. A `self.<attr>` client is followed when the class has a single `__init__` and that `__init__` assigns it once, directly (not inside `if`, `try` or a loop), from `httpx.Client`, `httpx.AsyncClient`, `requests.Session` or `aiohttp.ClientSession`, and nothing else in the class binds that attribute (no other assignment, `del` or `setattr`). A client set in another method, inherited, taken from another class or module, or created through an aliased import (`from httpx import Client as C`) is not followed, and the methods read through it are the request verbs (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `request`).
 
 ---
 
