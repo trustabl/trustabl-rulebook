@@ -63,12 +63,15 @@ a tool; the sole source is a parameter of the tool.
 - **LC-205** (Python): the sink is the namespace argument of `get`, `put`, `search`, `delete`
   or `list_namespaces`, or an async form, on a receiver whose name contains `store`.
 - **LC-207** (Python): the sink is the template text of a Jinja-style engine: `jinja2.Template`
-  (first positional or `source=`), `from_string` on any receiver except a capitalized class name
-  not imported from `jinja2` (Jinja `Environment`, `SandboxedEnvironment` and `NativeEnvironment`
-  alike, and any other object with a `from_string` method) and Flask `render_template_string`. Text
-  joined into the template with an f-string, `+`, `.format` or `%` counts; values passed to
-  `.render()` are not sinks. It has its own predicate so that a build below schema 63 skips the rule
-  with META-005 instead of rejecting this file over a sink value it does not know.
+  (first positional or `source=`), `from_string` on any receiver except a bare CamelCase name (a
+  capitalized name with a lowercase letter, such as `Recipe`) that is not imported from `jinja2`,
+  which is taken to be a class (an all-caps constant such as `JINJA_ENV` and a dotted receiver such
+  as `models.Recipe` are matched, so Jinja `Environment`, `SandboxedEnvironment` and
+  `NativeEnvironment` and another object with a `from_string` method are still reported) and Flask
+  `render_template_string`. Text joined into the template with an f-string, `+`, `.format` or `%`
+  counts; values passed to `.render()` are not sinks. It has its own predicate so that a build below
+  schema 63 skips the rule with META-005 instead of rejecting this file over a sink value it does
+  not know.
 
 Each rule fires once per tool, at the sink line. The flow is the same as in
 `mcp_param_flow_sinks`: assignments, f-strings, concatenation, `format`, `join`, and dict, list
@@ -171,12 +174,14 @@ a template, map a fixed set of names to reviewed files loaded with `get_template
 
 **Confidence 0.5:** the call shape is specific to template parsing, and the flow reads one function.
 The pack's explanation states these limits: just the tool's own function is read, so a parameter
-passed to a helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation and
-an `if` test end the flow, and the check does not judge whether the test is a sound allowlist;
-`from_string` is matched on any receiver except a capitalized class name not imported from jinja2, so
-another object with a `from_string` method is still reported; a sandboxed environment is still
-reported; `get_template`, `render_template` and `string.Template` are
-not read. No true positive was seen outside the fixture.
+passed to a helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation
+and an `if` test end the flow, and the check does not judge whether the test is a sound allowlist;
+`from_string` is matched on any receiver except a bare CamelCase name (a capitalized name with a
+lowercase letter, such as `Recipe`) that is not imported from jinja2, which is taken to be a class;
+an all-caps constant such as `JINJA_ENV` and a dotted receiver such as `models.Recipe` are matched,
+so another object with a `from_string` method is still reported; a sandboxed environment is still
+reported; `get_template`, `render_template` and `string.Template` are not read. No true positive was
+seen outside the fixture.
 
 ---
 

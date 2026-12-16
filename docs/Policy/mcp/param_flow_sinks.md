@@ -121,11 +121,14 @@ and a fixed list of string and path wrappers.
   tainted for any other sink.
 
 - **MCP-234** (Python): the sink is the template text of a Jinja-style engine: `jinja2.Template`
-  (first positional or `source=`), `from_string` on any receiver except a capitalized class name
-  not imported from `jinja2` (Jinja `Environment`, `SandboxedEnvironment` and `NativeEnvironment`
-  alike, and any other object with a `from_string` method) and Flask `render_template_string`. Text
-  joined into the template with an f-string, `+`, `.format` or `%` counts. Values passed to
-  `.render()` are not sinks. It has its own predicate for the same reason as MCP-224 (schema 63).
+  (first positional or `source=`), `from_string` on any receiver except a bare CamelCase name (a
+  capitalized name with a lowercase letter, such as `Recipe`) that is not imported from `jinja2`,
+  which is taken to be a class (an all-caps constant such as `JINJA_ENV` and a dotted receiver such
+  as `models.Recipe` are matched, so Jinja `Environment`, `SandboxedEnvironment` and
+  `NativeEnvironment` and another object with a `from_string` method are still reported) and Flask
+  `render_template_string`. Text joined into the template with an f-string, `+`, `.format` or `%`
+  counts. Values passed to `.render()` are not sinks. It has its own predicate for the same reason
+  as MCP-224 (schema 63).
 
 Each rule fires once per tool, at the sink line of the first matching flow, and the
 explanation names the parameter and its line. MCP-215 overlaps CSDK-004, which checks a
@@ -319,13 +322,15 @@ a template, map a fixed set of names to reviewed files loaded with `get_template
 
 **Confidence 0.5:** the call shape is specific to template parsing, and the flow reads one function.
 The pack's explanation states these limits: just the tool's own function is read, so a parameter
-passed to a helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation and
-an `if` test end the flow, and the check does not judge whether the test is a sound allowlist;
-`from_string` is matched on any receiver except a capitalized class name not imported from jinja2, so
-another object with a `from_string` method is still reported; a sandboxed environment is still
+passed to a helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation
+and an `if` test end the flow, and the check does not judge whether the test is a sound allowlist;
+`from_string` is matched on any receiver except a bare CamelCase name (a capitalized name with a
+lowercase letter, such as `Recipe`) that is not imported from jinja2, which is taken to be a class;
+an all-caps constant such as `JINJA_ENV` and a dotted receiver such as `models.Recipe` are matched,
+so another object with a `from_string` method is still reported; a sandboxed environment is still
 reported; `get_template`, `render_template` and `string.Template` are not read. A tool whose purpose
-is to render user-authored templates in a sandbox with an empty context is reported and may be a false
-positive. No true positive was seen outside the fixture.
+is to render user-authored templates in a sandbox with an empty context is reported and may be a
+false positive. No true positive was seen outside the fixture.
 
 ### MCP-219 — TypeScript MCP tool parameter reaches a child process or file call without normalization (Severity: high, Confidence: 0.45, Fix type: code)
 
