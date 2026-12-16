@@ -115,10 +115,8 @@ embedded HTML.
   page the model browsed makes it emit a handler that calls `require('child_process')`, as the
   SiYuan advisory describes.
 
-**Why severity is high and not critical:** the trace rule for this pattern,
-`trustabl.agent_output_raw_html` in trustabl/agent-opentelemetry-rules, is high, and the SiYuan
-class is script execution in the user's session, with host compromise in a desktop app that grants
-Node.js to the page. It is not critical because exploitation needs content the attacker can place in
+**Why severity is high and not critical:** the SiYuan class is script execution in the user's
+session, with host compromise in a desktop app that grants Node.js to the page. It is not critical because exploitation needs content the attacker can place in
 front of the model and a reply that carries it to the sink; neither is guaranteed, and a Content
 Security Policy without `unsafe-inline` blocks inline handlers in a browser.
 
@@ -156,9 +154,7 @@ is in fact constant or already escaped upstream is still reported.
   DOMPurify configuration that allows `on*` attributes or unsafe URI schemes is credited.
 - **Agent-reported links with unsafe schemes.** Coder's advisory GHSA-5wcx-v9qj-4gj6 is the pattern:
   an agent-supplied link saved and shown without a scheme check. Statically, any `href={x}` would be
-  a candidate, so the false-positive rate would be high; there is no scanner rule for it. The trace
-  rule `trustabl.agent_link_unchecked_scheme` in trustabl/agent-opentelemetry-rules covers it at run
-  time.
+  a candidate, so the false-positive rate would be high; there is no scanner rule for it.
 - **Electron `webPreferences`.** `nodeIntegration: true` or `contextIsolation: false` turns a
   raw-HTML bug into host compromise, but it is a separate misconfiguration with its own fix and is
   not judged here.
