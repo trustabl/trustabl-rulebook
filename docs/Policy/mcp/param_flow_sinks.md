@@ -38,6 +38,11 @@ rules:
     confidence: 0.4
     scope: tool
     fix_type: code
+  - id: MCP-234
+    severity: high
+    confidence: 0.5
+    scope: tool
+    fix_type: code
 references: [LLM02, LLM05, LLM06]
 ---
 
@@ -45,9 +50,9 @@ references: [LLM02, LLM05, LLM06]
 
 **Policy ID:** `mcp_param_flow_sinks`  
 **File:** `mcp/param_flow_sinks.yaml`  
-**Rules:** MCP-215, MCP-216, MCP-217, MCP-218, MCP-219, MCP-220, MCP-224  
-**Severities:** high, critical, high, high, high, critical, high  
-**Fix types:** code, code, code, code, code, code, code  
+**Rules:** MCP-215, MCP-216, MCP-217, MCP-218, MCP-219, MCP-220, MCP-224, MCP-234  
+**Severities:** high, critical, high, high, high, critical, high, high  
+**Fix types:** code, code, code, code, code, code, code, code  
 **References:** LLM02 (Sensitive Information Disclosure), LLM05 (Improper Output Handling), LLM06 (Excessive Agency)
 
 > **Verification status.** The arXiv abstract for 2610.22301 was read through the arXiv API, the
@@ -72,13 +77,21 @@ references: [LLM02, LLM05, LLM06]
 > produced no MCP-224 finding; the `getattr` calls in them sit in helper functions that the check does
 > not follow, so the fixture is the sole place the rule is seen to fire. Precision and recall on real
 > code are not measured.
+>
+> MCP-234 was added in static batch 17. The NVD record for CVE-2026-120353 was read through the NVD API
+> and apache/airflow pull request 76244 through the GitHub API, both on 2026-12-16. **Not found, and
+> therefore not assumed:** a true positive in public code. No public MCP server that passes a tool
+> parameter to a Jinja engine as the template was identified; the fixture is the sole place the rule
+> is seen to fire, and precision and recall are not measured. The CVE concerns Airflow decorators, not
+> MCP tools.
 
 ---
 
 ## What this policy covers
 
-An MCP tool receives its arguments from a model. This policy has seven rules. Six read one
-predicate, `tool_source_reaches_sink`, and MCP-224 reads `tool_param_reaches_reflect_call`. Both read
+An MCP tool receives its arguments from a model. This policy has eight rules. Six read one
+predicate, `tool_source_reaches_sink`, MCP-224 reads `tool_param_reaches_reflect_call` and MCP-234
+reads `tool_param_reaches_template_source`. All three read
 the flows that the one-function taint pass records on the tool (`taint_flows` in the scan output). The sole source is a parameter of the
 tool function. A flow is a parameter value that reaches an argument of a sink call in the same
 function, through assignments, f-strings or template literals, concatenation, `format`, `join`
@@ -107,6 +120,12 @@ and a fixed list of string and path wrappers.
   a rule with an unknown predicate and reports META-005. A callable the parameter selected is not
   tainted for any other sink.
 
+- **MCP-234** (Python): the sink is the template text of a Jinja-style engine: `jinja2.Template`
+  (first positional or `source=`), `from_string` on any receiver (Jinja `Environment`,
+  `SandboxedEnvironment` and `NativeEnvironment` alike) and Flask `render_template_string`. Text
+  joined into the template with an f-string, `+`, `.format` or `%` counts. Values passed to
+  `.render()` are not sinks. It has its own predicate for the same reason as MCP-224 (schema 63).
+
 Each rule fires once per tool, at the sink line of the first matching flow, and the
 explanation names the parameter and its line. MCP-215 overlaps CSDK-004, which checks a
 path-named parameter against `open`, `Path`, `shutil.*` and `os.*` for Claude SDK tools; MCP-215
@@ -132,6 +151,13 @@ GitHub advisory GHSA-w7x8-q2gp-5cgg (CVE-2026-73487) describes Flowise nodes tha
 LLM-generated Python after a regex blocklist, where prompt injection through an
 unauthenticated API reached code execution. The pack cites it for the class of model-generated
 code reaching an execution call, and nothing more.
+
+The NVD record for CVE-2026-120353 describes Apache Airflow TaskFlow decorators that "rendered Jinja
+templates a second time after the task runner had already rendered them", so a value copied into a
+field "was evaluated as a template on the worker", and states that an attacker who controls such text
+"could run arbitrary commands on the worker and read connection passwords and Variables". Airflow
+renders task templates in a `SandboxedEnvironment` subclass, so the sandbox did not prevent this. The
+pack cites it for MCP-234, for the class of outside text evaluated as a template, and nothing more.
 
 GitHub advisory GHSA-5324-3w58-qpp2 (CVE-2026-116575) describes a mem0 session scope key built
 by joining `user_id`, `agent_id` and `run_id` with unescaped `&` and `=`, so that a caller who
@@ -266,6 +292,37 @@ on an attribute of the selected object are not flagged; a `Literal` or `Enum` an
 dispatches to a documented set of methods is flagged and may be a false positive; TypeScript handlers are
 not read. No true positive was seen outside the fixture.
 
+### MCP-234 — MCP tool parameter is used as a template (Severity: high, Confidence: 0.5, Fix type: code)
+
+**What we detect:** a Python `mcp_tool` whose parameter reaches the template text of `jinja2.Template`,
+`from_string` or `render_template_string` inside the tool's own function, alone or joined with other
+text. A `Literal` or `Enum` annotation, a cast, and an `if` test on the parameter that raises or returns
+end the flow.
+
+**Why it is flaggable:** Jinja templates run code. The model chooses the parameter, so text it wrote, or
+text an attacker placed in a page, file or ticket the model read, is parsed and run as a template in the
+server. Passing the same text as a `.render()` value is safe, so the call shape alone separates the two.
+
+**Real-world consequence:** a "render note" tool takes a `template` argument; an injected instruction
+makes the model send `{{ ... }}` that walks from the render context to configuration and secrets the
+server holds, or through objects in the context to code execution in the server process.
+
+**Severity — why high:** the impact class is code running in the server with the render context, as
+in CVE-2026-120353. It is below MCP-216's critical because a `SandboxedEnvironment`, when used, narrows
+what the template can reach; it is still reported because the sandbox does not limit what the context
+exposes.
+
+**Fix type — code:** render a constant template and pass the parameter as a value; if callers must pick
+a template, map a fixed set of names to reviewed files loaded with `get_template`.
+
+**Confidence 0.5:** the call shape is specific to template parsing, and the flow reads one function. The
+pack's explanation states these limits: just the tool's own function is read, so a parameter passed to a
+helper that builds the template is not found; a cast, a `Literal` or `Enum` annotation and an `if` test
+end the flow, and the check does not judge whether the test is a sound allowlist; a sandboxed
+environment is still reported; `get_template`, `render_template` and `string.Template` are not read. A
+tool whose purpose is to render user-authored templates in a sandbox with an empty context is reported
+and may be a false positive. No true positive was seen outside the fixture.
+
 ### MCP-219 — TypeScript MCP tool parameter reaches a child process or file call without normalization (Severity: high, Confidence: 0.45, Fix type: code)
 
 **What we detect:** a TypeScript or JavaScript `mcp_tool` with a flow from a declared
@@ -318,6 +375,9 @@ boolean or enum parameter, a schema `.parse` call and an `if` test end the flow;
   and `lst.append(p)` does not taint `lst`.
 - Sanitizers beyond the fixed list. A custom `validate(p)` counts as an `if` test that
   raises or returns.
+- Template engines other than Jinja and Flask's `render_template_string` (Mako, Django templates, and
+  TypeScript engines such as nunjucks, handlebars, ejs and lodash `template`), and a template loaded by
+  name with `get_template` or `render_template`.
 - Dynamic code other than the forms MCP-224 reads (`getattr` that is not called, names built at run
   time, TypeScript `obj[param]()` and `import(param)`), decorators that rewrite arguments, and
   framework middleware that validates arguments.
@@ -360,3 +420,8 @@ boolean or enum parameter, a schema `.parse` call and an `if` test end the flow;
   a tool argument that selects the function that is called, and nothing more.
 - NVD record CVE-2026-119050 (Agno PandasTools unsafe reflection), published 2026-10-29. Retrieved
   2026-12-02. Cited for the identifier and its one-sentence description, and nothing more.
+- NVD record CVE-2026-120353 (Apache Airflow TaskFlow decorators render templates a second time).
+  Retrieved 2026-12-16. Cited for MCP-234, for the class of outside text evaluated as a template, and
+  nothing more.
+- apache/airflow pull request 76244, "Render only the returned value in TaskFlow decorators that
+  template it", merged 2026-11-02. Retrieved 2026-12-16. Cited for the fix of the CVE above.
