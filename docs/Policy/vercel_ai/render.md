@@ -98,9 +98,9 @@ commands.
 **What we detect:** a file that imports the Vercel AI SDK, where a tracked chat message value (see
 *What this policy covers*) reaches `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML`,
 `insertAdjacentHTML`, `document.write` / `writeln`, or the children of a JSX element whose
-`rehypePlugins` names `rehype-raw` with no `rehype-sanitize` after it, outside a named sanitizer call. Gated by
-`repo_ai_message_rendered_as_html: true` (fact kind `ai_message_raw_html`). Only `messages` and
-`completion` are hook sources: `input` is the user's own draft, not model output.
+`rehypePlugins` names `rehype-raw` with no `rehype-sanitize` after it, outside a named sanitizer
+call. Gated by `repo_ai_message_rendered_as_html: true` (fact kind `ai_message_raw_html`). Only
+`messages` and `completion` are hook sources: `input` is the user's own draft, not model output.
 
 **Why it is flaggable:** each sink parses its string as HTML and attaches the result to the live
 document. A reply in one of them is attacker-reachable markup in the user's page. A markdown
@@ -116,9 +116,10 @@ embedded HTML.
   SiYuan advisory describes.
 
 **Why severity is high and not critical:** the SiYuan class is script execution in the user's
-session, with host compromise in a desktop app that grants Node.js to the page. It is not critical because exploitation needs content the attacker can place in
-front of the model and a reply that carries it to the sink; neither is guaranteed, and a Content
-Security Policy without `unsafe-inline` blocks inline handlers in a browser.
+session, with host compromise in a desktop app that grants Node.js to the page. It is not critical
+because exploitation needs content the attacker can place in front of the model and a reply that
+carries it to the sink; neither is guaranteed, and a Content Security Policy without
+`unsafe-inline` blocks inline handlers in a browser.
 
 **Fix type — code:** the render path must change: render as text, drop `rehype-raw`, or sanitize
 right before insertion. No configuration option of the SDK does this.
