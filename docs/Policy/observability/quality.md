@@ -103,7 +103,10 @@ records, with one more kind, `run_construct` (a `Run(...)` / `new Run(...)`
 resolved through the file's own import), and per-call facts on them: `ModuleScope` and `RunIDConst`
 on a `Run`; `FailureSafe`, `HookUnknown`, `AttemptConst` and `SideEffect` on a
 tool span; `ErrorPath` and `ExitReason` on a run end. Every signal also carries
-`TestOrigin`, and test-file signals never decide these four rules. These records are kept out of the
+`TestOrigin`, and test-file signals never decide these four rules. One more kind,
+`instrumentor`, records a call that turns on the runtime instrumentor of
+`agent-reliability-otel-instrumentation` (see OBS-006); recon records the manifests
+that name that package in `RepoProfile.OtelInstrumentationDeclaredIn`. These records are kept out of the
 `ObservabilitySignal` set on purpose: `agent-reliability-otel-labels` never creates a span, so
 counting it as observability would let the library satisfy its own prerequisite.
 
@@ -409,6 +412,37 @@ span by hand: a string literal passed as the first argument of `set_attribute` /
 `setAttribute`, or a literal key of the mapping passed to `set_attributes` /
 `setAttributes`. A repo that writes the labels without the library has them.
 
+The runtime instrumentor also counts. `agent-reliability-otel-instrumentation`
+writes the labels itself, so its user calls no `mark_*` function. Two things
+credit it, and both need the repo to use the OpenAI Agents SDK, the one framework
+this release instruments:
+- The package named in a root `pyproject.toml`, `requirements.txt` or
+  `requirements*.txt`, `Pipfile`, `Pipfile.lock`, `poetry.lock` or `uv.lock`
+  (`agent-reliability-otel-instrumentation` or `agent_reliability_otel_instrumentation`).
+  That makes the repo installed, so this rule goes quiet.
+- A call to `instrument("openai_agents", ...)` or
+  `OpenAIAgentsInstrumentor().instrument(...)`, where the name is imported from
+  `agent_reliability_otel_instrumentation`. A renamed import and a module alias
+  resolve, and so does an instance held in a variable
+  (`inst = OpenAIAgentsInstrumentor(); inst.instrument()`). The framework must be
+  the literal `"openai_agents"`. One such call counts as the install, the run start
+  (OBS-007), the tool-span labels and the run end (OBS-008), so the three rules
+  stay quiet together.
+
+The credit has limits, and a repo outside them is judged as if the instrumentor
+were absent:
+- **Limited to OpenAI Agents.** A repo on another framework gets no credit, whatever
+  it passes to `instrument()` (the package raises on a framework it does not
+  know). A repo that uses OpenAI Agents next to another framework is credited,
+  although the instrumentor reaches the OpenAI Agents runs alone.
+- **Non-streaming runs.** The instrumentor wraps `Runner.run` and `Runner.run_sync`,
+  not `Runner.run_streamed`. A repo that calls `run_streamed` and has no `run` or
+  `run_sync` call gets no credit for the call; the manifest still makes it
+  installed, so it draws OBS-007.
+- **Calls in the source.** A framework held in a variable, or an instrumentor
+  started through the `opentelemetry-instrument` entry point with no call in the
+  parsed source, is not a call the scan can read.
+
 **Why it is flaggable:**  
 A span produced by an agent framework's instrumentation records that a tool ran,
 when, and for how long. It does not record whether this call had the same
@@ -466,6 +500,12 @@ The 0.3 gap:
   credited only when it appears as a string literal in the call. A key held in
   a constant, passed as `set_attribute(key=...)`, or built from a TypeScript
   template string is not, and a repo that writes its labels that way will fire.
+- **The instrumentor outside its limits.** A repo that uses
+  `agent-reliability-otel-instrumentation` with a framework other than OpenAI
+  Agents, or that streams all of its runs, fires although the package is installed.
+  That is intended: the package labels neither. A repo that mixes OpenAI Agents
+  with another framework is credited as a whole, so the other framework's runs
+  are not checked.
 
 ---
 
@@ -480,7 +520,12 @@ started (`repo_otel_labels_initialized: false`). A run is started by a call to
 a bare `mark_start(...)` is some other function. Constructing a `Run` does not
 count, and neither do `mark_tool_span` or `mark_run_end` calls on their own. A
 `trustabl.run_id` key written to a span by hand (as in OBS-006) counts as a
-started run.
+started run. So does an instrumentor call, `instrument("openai_agents", ...)` or
+`OpenAIAgentsInstrumentor().instrument(...)`, in a repo that uses the OpenAI
+Agents SDK and does not stream all of its runs (see OBS-006): the
+instrumentor starts the run itself. A repo that names the instrumentation package
+in a manifest and has no such call is installed with no run started, and draws
+this rule.
 
 **Why it is flaggable:**  
 `mark_start` is the call that writes `trustabl.run_id` on the root span. Every
@@ -518,9 +563,17 @@ The 0.35 gap:
   and calls `mark_start` is seen. One that hides the call behind `getattr` is
   not.
 - **Lock-file-only declarations.** `poetry.lock` counts as installed here,
-  unlike OBS-005, because nothing depends on `agent-reliability-otel-labels` transitively. A
-  lock file left over after the dependency was removed from `pyproject.toml`
-  will fire.
+  unlike OBS-005, because no observability package depends on
+  `agent-reliability-otel-labels`. `agent-reliability-otel-instrumentation` does,
+  so a lock file for a repo that uses it lists the labels package as a
+  transitive dependency. Such a repo is credited by its instrumentor call, not by
+  the lock file, and a repo on a framework the instrumentor does not cover draws
+  this rule from the lock file alone. A lock file left over after the dependency
+  was removed from `pyproject.toml` will fire.
+- **An instrumentor started outside the source.** The package registers an
+  OpenTelemetry instrumentor entry point, so `opentelemetry-instrument` can start
+  it with no call in the code. The scan sees no call there, and a repo that
+  declares the package and starts it that way draws this rule.
 - **A run started in Go.** As in OBS-006, a Go service that calls
   `run.MarkStart` is not inspected.
 - **Repo-wide name matching.** Once any file imports the library, a
@@ -545,7 +598,12 @@ only the run end. A call is recognized under a renamed import
 (`from agent_reliability_otel_labels import mark_tool_span as mts`,
 `import { markToolSpan as label }`). Keys written to a span by hand (as in
 OBS-006) also count: `trustabl.exit_reason` as the run end, and
-`trustabl.tool.input_fp` or `trustabl.tool.attempt` as a labelled tool span.
+`trustabl.tool.input_fp` or `trustabl.tool.attempt` as a labelled tool span. An
+instrumentor call (see OBS-006 and OBS-007) satisfies both: the instrumentor
+labels each tool span and records the run end, `error` on the exception path
+included. Which tools it labels, and with what `side_effect`, depends on the
+`side_effects=` argument it is given; a tool it does not list is labelled without
+a `side_effect` key, and this rule does not check that.
 
 **Why it is flaggable:**  
 A started run with no labels is a root span carrying a run id and nothing else.
@@ -604,8 +662,9 @@ mutually exclusive, and at most one rule fires:
 | Declared or imported, no `mark_start` | OBS-007 | medium |
 | `mark_start` present, labels missing | OBS-008 | medium |
 | `mark_start`, `mark_run_end` and (if tools exist) `mark_tool_span` | none | — |
+| `instrument("openai_agents", ...)` in an OpenAI Agents repo that runs non-streaming | none | — |
 
-OBS-009..012 apply once those three pass: they check that the labels written are right, not only present.
+OBS-009..012 apply once those three pass: they check that the labels written are right, not only present. They read the calls the repo wrote and skip the instrumentor's own labels, which are written consistently by the package, so a repo that relies on the instrumentor is not judged by them.
 
 ---
 
@@ -732,6 +791,11 @@ A reason computed elsewhere and passed as a variable is credited even if it neve
   a per-framework recipe shows how to reach the delegated agent's span; the
   correctness of `side_effect` (whether the value contradicts what the tool
   does), planned for a later batch; and the Go binding, which is not inspected.
+- **What the instrumentor does not label.** `agent-reliability-otel-instrumentation`
+  credits OBS-006..008 for OpenAI Agents repos that run non-streaming. It does not
+  label reasoning (OBS-014 still applies), it does not cover streamed runs,
+  hosted tools or another framework, and a tool missing from its `side_effects=`
+  argument gets no side-effect class. None of these is checked here.
 - **Partial misuse.** One correct call credits the repo, so a repo with one
   failure-safe `mark_tool_span` among several unsafe ones passes OBS-010.
 - **A `Run` held in a long-lived object.** `self.run = Run()` in an `__init__`

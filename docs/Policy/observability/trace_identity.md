@@ -89,7 +89,11 @@ another span.
 **What we detect:** a repo with OpenTelemetry initialized and a tool whose body shows a shell
 call, a code-execution call or a file write, where no non-test code writes
 `gen_ai.conversation.id`, `gen_ai.tool.call.id` or `trustabl.run_id` to a span and no
-agent-reliability-otel-labels run is started. Gated by `repo_has_consequential_tool` and
+agent-reliability-otel-labels run is started. A call to `instrument("openai_agents", ...)` or
+`OpenAIAgentsInstrumentor().instrument(...)` from `agent-reliability-otel-instrumentation` in non-test
+code counts as a run start, because the instrumentor writes `trustabl.run_id` on its run span; it
+credits a repo that uses the OpenAI Agents SDK, and not one that streams all of its runs
+(see OBS-006). Gated by `repo_has_consequential_tool` and
 `repo_otel_span_attrs_missing`.
 
 **Why it is flaggable.** *Formal Runtime Verification for Tool-Using LLM Agents* (arXiv
@@ -113,7 +117,10 @@ or start an agent-reliability-otel-labels run so the root span carries `trustabl
 **Confidence 0.4:** the explanation states these limits: the check looks for a literal attribute
 write anywhere in non-test code, not on a tool-call span; a consequential tool is one registered with an agent framework with a
 shell, code-execution or file-write call in the parsed source (a bare function that calls a shell, and a tool under a test path, are not counted); identifiers carried by a library,
-a framework, context or baggage, or under another name, are false positives.
+a framework, context or baggage, or under another name, are false positives. The instrumentor credit
+is the one OBS-006 describes: limited to OpenAI Agents, non-streaming runs, and a repo that starts the
+instrumentor through the `opentelemetry-instrument` entry point with no call in the source is still
+reported.
 
 ---
 

@@ -180,7 +180,10 @@ also counts, because it is CrewAI's documented switch. A label is a `mark_reason
 `markReasoning` call, or any `trustabl.cot.*` key written by hand. Test files count
 for neither the option nor the label. The rung itself,
 `repo_otel_labels_implemented`, is shared with OBS-008 and does count them, so a repo
-that labels runs only in its tests can draw this rule.
+that labels runs only in its tests can draw this rule. An instrumentor call
+(`agent-reliability-otel-instrumentation`, see OBS-006) satisfies that rung too, but
+the instrumentor labels no reasoning, so an OpenAI Agents repo that relies on it and
+sets a reasoning option draws this rule until a `mark_reasoning` call is added.
 
 The rule is gated on the rung below it rather than on
 `repo_observability_initialized` like OBS-006..012. A labelled run already shows
