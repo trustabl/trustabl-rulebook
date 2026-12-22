@@ -18,6 +18,16 @@ rules:
     confidence: 0.7
     scope: slash_command
     fix_type: config
+  - id: CCMD-004
+    severity: high
+    confidence: 0.6
+    scope: slash_command
+    fix_type: config
+  - id: CCMD-005
+    severity: low
+    confidence: 0.8
+    scope: slash_command
+    fix_type: config
 references: [LLM01, LLM06]
 ---
 
@@ -25,9 +35,9 @@ references: [LLM01, LLM06]
 
 **Policy ID:** `claude_slash_command_safety`  
 **File:** `claude_skill/slash_command_safety.yaml`  
-**Rules:** CCMD-001, CCMD-002, CCMD-003  
-**Severities:** high, high, medium  
-**Fix types:** config, config, config  
+**Rules:** CCMD-001, CCMD-002, CCMD-003, CCMD-004, CCMD-005  
+**Severities:** high, high, medium, high, low  
+**Fix types:** config, config, config, config, config  
 **References:** LLM01 (Prompt Injection), LLM06 (Excessive Agency)
 
 > **Verification status.** The Claude Code behavior below was read on 2026-11-11 from
@@ -191,10 +201,72 @@ in the other 2 files, which are in the third repository.
 
 ---
 
+### CCMD-004 — Slash command builds a load-time shell command from its arguments (Severity: high, Confidence: 0.6, Fix type: config)
+
+> **Verification status.** Read on 2026-12-22: the skills page
+> (`code.claude.com/docs/en/skills.md`), which covers command files, and the Claude Code
+> changelog entries 2.1.347 and 2.1.348. **Not verified:** any run of Claude Code, and whether
+> substituted text is quoted (the page describes no quoting step).
+
+**What we detect:** a `` !`cmd` `` line or a ` ```! ` block in a command file that holds
+`$ARGUMENTS`, `$ARGUMENTS[n]` or `$0` to `$9` (`slash_command_dynamic_exec_uses_arguments`).
+`\$1`, `$20` and `ID$1` are not counted.
+
+**Why it is flaggable.** Claude Code substitutes the argument text and then runs the command
+before the model reads the file, so a shell metacharacter in an argument becomes part of the
+command.
+
+**Real-world consequence:** `"${CLAUDE_PLUGIN_ROOT}/scripts/setup.sh" $ARGUMENTS`, unquoted
+in a ` ```! ` block, passes the argument text to the shell. A `$( )` in it is expanded if the
+permission check lets the command run.
+
+**Why severity is high:** the command runs with no prompt while the file renders. The
+permission rules apply first, and 2.1.348 changed `claude -p` and piped runs.
+
+**Fix type — config:** an edit to the command file.
+
+**Confidence 0.6:** quoting, the permission rules, `disableSkillShellExecution` and named
+placeholders are not judged, and a `$1` meant for awk is reported.
+
+**Checks run.** Fires on the fixture and stays silent on the fixed copy. On a copy of
+Anthropic's official plugin marketplace it reported `ralph-loop/commands/ralph-loop.md`, which
+passes `$ARGUMENTS` unquoted to a script in a ` ```! ` block. The cached corpus repos scanned
+gave no hits.
+
+### CCMD-005 — Slash command file is shadowed by a skill of the same name (Severity: low, Confidence: 0.8, Fix type: config)
+
+> **Verification status.** The skills page, section "Resolve skills that share a name", read on
+> 2026-12-22: for "A skill and a file in `.claude/commands/`" the winner is "The skill". The
+> section "How a skill gets its command name" says a frontmatter `name` sets the command unless
+> another command already uses that name, and that the directory name invokes the skill.
+> **Not verified:** any run of Claude Code.
+
+**What we detect:** `.claude/commands/<n>.md` where `.claude/skills/<n>/SKILL.md` exists under
+the same `.claude/` folder (`slash_command_shadowed_by_skill`).
+
+**Why it is flaggable.** The command file does not load. Its instructions and frontmatter,
+including `disable-model-invocation`, have no effect.
+
+**Real-world consequence:** a reviewer reads and edits a file that changes nothing, and a
+restriction written there does not apply to the skill that runs.
+
+**Why severity is low:** it is a maintenance defect. The skill's own grants are judged by the
+skill rules.
+
+**Fix type — config:** delete or rename one of the two files.
+
+**Confidence 0.8:** personal, managed and added-directory skills, command subfolders, plugin
+layouts and `skillOverrides` are not judged.
+
+**Checks run.** Fires on the fixture and stays silent on a command with its own name. No
+cached repo holds such a pair, so there is no real-code true positive.
+
+---
+
 ## What this policy does not cover
 
-- A command body that runs shell lines or fetches text. The skill rules read dynamic-context
-  commands in `SKILL.md` bodies; no command rule reads a body.
+- A command body that runs fixed shell lines or fetches text. CCMD-004 reads the `!` commands
+  for argument placeholders; no command rule judges what a fixed command does.
 - Commands in `~/.claude/commands` and settings-level permission rules (AGCFG-012, AGCFG-016).
 - A prefix pattern that is broad in practice, such as `Bash(git *)`.
 - MCP tools granted by name, and `PowerShell`.

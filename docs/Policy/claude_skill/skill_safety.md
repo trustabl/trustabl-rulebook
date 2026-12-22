@@ -68,6 +68,11 @@ rules:
     confidence: 0.6
     scope: skill
     fix_type: config
+  - id: CSKILL-097
+    severity: high
+    confidence: 0.6
+    scope: skill
+    fix_type: config
 references: [LLM01, LLM02, LLM03, LLM06, AST03, AST04, AST05, AST08, ASI04]
 ---
 
@@ -75,8 +80,8 @@ references: [LLM01, LLM02, LLM03, LLM06, AST03, AST04, AST05, AST08, ASI04]
 
 **Policy ID:** `claude_skill_safety`  
 **File:** `claude_skill/skill_safety.yaml`  
-**Rules:** CSKILL-001, CSKILL-002, CSKILL-003, CSKILL-010, CSKILL-011, CSKILL-030, CSKILL-020, CSKILL-040, CSKILL-050, CSKILL-060, CSKILL-070, CSKILL-061, CSKILL-071  
-**Severities:** high, high, critical, high, critical, high, medium, medium, high, medium, low, low, low  
+**Rules:** CSKILL-001, CSKILL-002, CSKILL-003, CSKILL-010, CSKILL-011, CSKILL-030, CSKILL-020, CSKILL-040, CSKILL-050, CSKILL-060, CSKILL-070, CSKILL-061, CSKILL-071, CSKILL-097  
+**Severities:** high, high, critical, high, critical, high, medium, medium, high, medium, low, low, low, high  
 **Fix types:** config (SKILL.md edits) + code (bundled-file edits for CSKILL-010/011/030)  
 **References:** OWASP LLM Top 10:2025 — LLM01, LLM02, LLM03, LLM06 · OWASP Agentic Skills Top 10 — AST03, AST04, AST05, AST08 · OWASP ASI — ASI04
 
@@ -474,6 +479,50 @@ explanation both fire identically. The rule's own `explanation` text calls out
 "context: fork / agent: <name>" as the pattern to watch for, but only the
 latter half is actually checked — that gap between the documented concern and
 the narrower implemented check is what confidence 0.6 prices in.
+
+---
+
+### CSKILL-097 — Skill builds a load-time shell command from its arguments (Severity: high, Confidence: 0.6, Fix type: config)
+
+> **Verification status.** Read on 2026-12-22: Anthropic's skills page
+> (`code.claude.com/docs/en/skills.md`), sections "Available string substitutions", "Inject
+> dynamic context" and "Permission checks on injected commands", and the Claude Code changelog
+> entries 2.1.347 and 2.1.348. User bug reports about `!` lines inside ordinary code fences were
+> read through a third-party issue mirror. **Not verified:** any run of Claude Code, and whether
+> Claude Code quotes substituted text (the page describes no quoting step).
+
+**What we detect:** a `` !`cmd` `` line or a ` ```! ` block in the body of a `SKILL.md` that
+holds `$ARGUMENTS`, `$ARGUMENTS[n]` or `$0` to `$9` (`skill_dynamic_exec_uses_arguments`).
+A placeholder in the prose does not count. `\$1`, `$20`, `ID$1` and `$ARGUMENTS_FILE` are
+not counted.
+
+**Why it is flaggable.** The page says Claude Code runs the command and puts its output in
+place of the line before Claude sees the content, and that `$ARGUMENTS` is replaced with the
+argument text. A shell metacharacter in an argument therefore reaches the shell as part of the
+command.
+
+**Real-world consequence:** `` !`git log --grep=$ARGUMENTS` `` runs what follows a `;` in the
+argument, when the permission check allows it. The argument may be text pasted from an issue,
+or written by the model when the model can invoke the skill.
+
+**Why severity is high:** the command runs while the skill renders, with no prompt. Two things
+bound it, and the pack states both: injected commands pass the permission rules first (outside
+auto mode a command that is not allowed aborts the invocation), and Claude Code 2.1.348 leaves
+such lines for Claude to run in `claude -p` and piped runs with more than one plain word.
+
+**Fix type — config:** an edit to `SKILL.md`.
+
+**Confidence 0.6:** the rule reads the command text. It does not judge quoting, the permission
+rules that apply, `disableSkillShellExecution`, named placeholders from the `arguments` list,
+or a `SKILL.md` with no frontmatter `name` (the engine does not discover it). A `$1` meant for
+awk is reported, and Claude Code would substitute it when a second argument is passed. An
+example command inside a ` ```markdown ` fence of a documentation skill is reported too; the
+bug reports say Claude Code runs those.
+
+**Checks run.** Fires on the fixture shapes and stays silent on the fixed copies (a fixed `!`
+line, the placeholder in prose, an escaped `\$2`). On a copy of Anthropic's official plugin
+marketplace it reported one file, `plugin-dev/skills/command-development/SKILL.md`, whose
+matches are documentation examples inside fences. The cached corpus repos scanned gave no hits.
 
 ---
 
