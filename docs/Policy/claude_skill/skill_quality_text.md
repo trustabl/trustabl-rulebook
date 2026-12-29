@@ -403,7 +403,7 @@ phrases.
 
 **What we detect:** `not: skill_text_matches` over the description with the
 terms `to`, `for`, `when`, `use`, `used`, `in order to`, `so that`,
-`purpose`, `helps`, `designed to`, `intended to` (whole words) — the rule
+`purpose`, `designed to`, `intended to` (whole words) — the rule
 fires when **none** of them appears. The earlier list held seven phrases
 (`in order to`, `to allow`, `to enable`, `purpose`, `used for`, `designed
 to`, `intended to`) and fired on 1,797 of 1,820 sampled skills; the new
